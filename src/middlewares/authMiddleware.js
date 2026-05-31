@@ -1,36 +1,35 @@
 const jwt = require("jsonwebtoken");
 
-const authMiddleware = (req, res, next) => {
+const authenticate = (req, res, next) => {
+  const authHeader = req.headers.authorization;
+
+  if (!authHeader?.startsWith("Bearer ")) {
+    return res.status(401).json({ message: "No token provided" });
+  }
+
+  const token = authHeader.split(" ")[1];
+
   try {
-    const authHeader = req.header("Authorization");
-    if (!authHeader) {
-      return res.status(401).json({ message: "Access denied. Unauthorized" });
-    }
-    const parts = authHeader.split(" ");
-    if (parts.length !== 2) {
-      return res.status(401).json({ message: "Invalid token format" });
-    }
-    const token   = parts[1];
-    const decoded = jwt.verify(token, "sala-express");
-    req.user      = decoded;
-    return next();
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    req.user = decoded;
+    next();
   } catch (error) {
     return res.status(401).json({ message: "Invalid or expired token" });
   }
 };
 
-const requireRole = (...roles) => {
+const authorizeRoles = (...roles) => {
   return (req, res, next) => {
-    if (!req.user) {
-      return res.status(401).json({ message: "Unauthorized" });
-    }
-    if (!roles.includes(req.user.role)) {
+    if (!roles.includes(req.user?.role)) {
       return res.status(403).json({
-        message: `Access denied. Required role: ${roles.join(" or ")}`,
+        message: "Access denied: insufficient permissions",
       });
     }
-    return next();
+    next();
   };
 };
 
-module.exports = { authMiddleware, requireRole };
+const authMiddleware = authenticate;
+const requireRole   = authorizeRoles;
+
+module.exports = { authenticate, authorizeRoles, authMiddleware, requireRole };

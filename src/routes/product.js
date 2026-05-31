@@ -1,19 +1,17 @@
 const express = require("express");
-const { v4: uuidv4 } = require("uuid");
 const fs = require("fs");
 const path = require("path");
 const { Product, ProductImage, Category } = require("../../models");
 const { Op, fn, col, where } = require("sequelize");
-const bwipjs = require("bwip-js");
-const PDFDocument = require("pdfkit");
 const generateBarcodePDF = require('../utils/generateBarcodePDF');
-const { requireRole } = require("../middlewares/authMiddleware");
+const { authenticate, authorizeRoles } = require("../middlewares/authMiddleware");
 const router = express.Router();
+const { storage, cloudinary } = require('../storage/storage')
+const multer = require('multer');
+const upload = multer({ storage });
 
 
-
-
-
+// ─── GET: All Products ────────────────────────────────────
 router.get("/", async (req, res) => {
   try {
     const page   = Number(req.query.page)  || 1;
@@ -61,7 +59,7 @@ router.get("/", async (req, res) => {
         {
           model: ProductImage,
           as: "productImages",
-          attributes: ["id", "productId", "imageUrl", "fileName"],
+          attributes: ["id", "productId", "imageUrl", "fileName", "publicId"],
         },
       ],
     });
@@ -149,6 +147,7 @@ router.get("/:id/stock", async (req, res) => {
   }
 });
 
+// ─── GET: All Barcodes PDF ────────────────────────────────
 router.get('/barcodes/print', async (req, res) => {
   try {
     const products = await Product.findAll({
@@ -190,7 +189,9 @@ router.get('/:id/barcode/print', async (req, res) => {
     res.status(500).json({ success: false, message: error.message });
   }
 });
-router.post("/", requireRole("admin"), async (req, res) => {
+
+// ─── POST: Create Product (admin only) ───────────────────
+router.post("/", authenticate, authorizeRoles("admin"), async (req, res) => {
   try {
     const { name, price, categoryId, isActive, qty } = req.body;
 
@@ -219,58 +220,54 @@ router.post("/", requireRole("admin"), async (req, res) => {
     res.status(500).json({ success: false, message: "Internal server error" });
   }
 });
-router.post("/:id/upload", requireRole("admin"), async (req, res) => {
+
+// ─── POST: Upload Product Image (admin only) ──────────────
+router.post("/:id/upload", authenticate, authorizeRoles("admin"), upload.single('file'), async (req, res) => {
   try {
+    const file = req.file;
     const { id } = req.params;
 
-    // ─── Check product exists ─────────────────────────
+    if (!file) {
+      return res.status(400).json({
+        success: false,
+        message: "No file provided",
+      });
+    }
+
     const product = await Product.findByPk(id);
     if (!product) {
+      const orphanId = file.filename;
+      if (orphanId) {
+        await cloudinary.uploader.destroy(orphanId).catch(() => {});
+      }
       return res.status(404).json({
         success: false,
         message: `Product id=${id} not found`,
       });
     }
 
-    // ─── Check file exists (express-fileupload uses req.files) ──
-    if (!req.files || !req.files.file) {
-      return res.status(400).json({
-        success: false,
-        message: "No file uploaded. Field name must be 'file'",
-      });
+    // ── Auto-cleanup: delete ALL old images for this product ──────────
+    const existingImages = await ProductImage.findAll({ where: { productId: id } });
+
+    if (existingImages.length > 0) {
+      await Promise.all(
+        existingImages
+          .filter(img => img.publicId)
+          .map(img =>
+            cloudinary.uploader.destroy(img.publicId).catch((err) => {
+              console.warn(`Could not delete Cloudinary image ${img.publicId}:`, err.message);
+            })
+          )
+      );
+      await ProductImage.destroy({ where: { productId: id } });
     }
 
-    const file = req.files.file;
-
-    // ─── Validate image type ──────────────────────────
-    const allowedTypes = ["image/jpeg", "image/png", "image/webp", "image/gif"];
-    if (!allowedTypes.includes(file.mimetype)) {
-      return res.status(400).json({
-        success: false,
-        message: "Only image files are allowed (jpeg, png, webp, gif)",
-      });
-    }
-
-    // ─── Save file to disk ────────────────────────────
-    const uploadDir = path.join(__dirname, "../../uploads/products");
-    if (!fs.existsSync(uploadDir)) {
-      fs.mkdirSync(uploadDir, { recursive: true });
-    }
-
-    const ext        = path.extname(file.name);
-    const uniqueName = `${uuidv4()}${ext}`;
-    const filePath   = path.join(uploadDir, uniqueName);
-
-    await file.mv(filePath);
-
-    // ─── Build public URL ─────────────────────────────
-    const imageUrl = `${req.protocol}://${req.get("host")}/uploads/products/${uniqueName}`;
-
-    // ─── Save to DB ───────────────────────────────────
+    // ── Save new image ────────────────────────────────────────────────
     const productImage = await ProductImage.create({
       productId: id,
-      imageUrl,
-      fileName:  file.name,
+      imageUrl:  file.path,
+      fileName:  file.originalname,
+      publicId:  file.filename,
     });
 
     res.status(201).json({
@@ -283,24 +280,22 @@ router.post("/:id/upload", requireRole("admin"), async (req, res) => {
     res.status(500).json({ success: false, message: "Internal server error" });
   }
 });
-// ─── DELETE: Delete Product Image (admin only)
-router.delete("/images/:id", requireRole("admin"), async (req, res) => {
-  try {
-    const { id } = req.params;
 
-    const image = await ProductImage.findByPk(id);
+// ─── DELETE: Product Image (admin only) ──────────────────
+router.delete("/:productId/images/:imageId", authenticate, authorizeRoles("admin"), async (req, res) => {
+  try {
+    const { imageId } = req.params;
+
+    const image = await ProductImage.findByPk(imageId);
     if (!image) {
       return res.status(404).json({
         success: false,
-        message: `Image id=${id} not found`,
+        message: `Image id=${imageId} not found`,
       });
     }
 
-    // ─── Delete file from disk ────────────────────────
-    const filename = path.basename(image.imageUrl);
-    const filePath = path.join(__dirname, "../../uploads/products", filename);
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
+    if (image.publicId) {
+      await cloudinary.uploader.destroy(image.publicId);
     }
 
     await image.destroy();
@@ -311,12 +306,48 @@ router.delete("/images/:id", requireRole("admin"), async (req, res) => {
     });
   } catch (error) {
     console.error("Delete image error:", error);
-    res.status(500).json({ success: false, message: "Internal server error" });
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// ─── DELETE: Product (admin only) ────────────────────────
+router.delete("/:id", authenticate, authorizeRoles("admin"), async (req, res) => {
+  try {
+    const { id } = req.params;
+    const product = await Product.findByPk(id, {
+      include: [{ model: ProductImage, as: "productImages" }],
+    });
+
+    if (!product) {
+      return res.status(404).json({
+        success: false,
+        message: `Product id=${id} not found`,
+      });
+    }
+
+    if (product.productImages?.length > 0) {
+      await Promise.all(
+        product.productImages
+          .filter(img => img.publicId)
+          .map(img => cloudinary.uploader.destroy(img.publicId))
+      );
+    }
+
+    await product.destroy();
+
+    res.json({
+      success: true,
+      message: "Product deleted successfully",
+      data: product,
+    });
+  } catch (error) {
+    console.error("Delete product error:", error);
+    res.status(500).json({ success: false, message: error.message });
   }
 });
 
 // ─── PUT: Update Product (admin only) ────────────────────
-router.put("/:id", requireRole("admin"), async (req, res) => {
+router.put("/:id", authenticate, authorizeRoles("admin"), async (req, res) => {
   try {
     const { id } = req.params;
     const { name, price, categoryId, isActive, qty } = req.body;
@@ -346,34 +377,8 @@ router.put("/:id", requireRole("admin"), async (req, res) => {
   }
 });
 
-// ─── DELETE: Delete Product (admin only) ─────────────────
-router.delete("/:id", requireRole("admin"), async (req, res) => {
-  try {
-    const { id } = req.params;
-    const product = await Product.findByPk(id);
-
-    if (!product) {
-      return res.status(404).json({
-        success: false,
-        message: `Product id=${id} not found`,
-      });
-    }
-
-    await product.destroy();
-
-    res.json({
-      success: true,
-      message: "Product deleted successfully",
-      data: product,
-    });
-  } catch (error) {
-    console.error("Delete product error:", error);
-    res.status(500).json({ success: false, message: error.message });
-  }
-});
-
 // ─── PATCH: Stock In (admin only) ────────────────────────
-router.patch("/:id/stock/in", requireRole("admin"), async (req, res) => {
+router.patch("/:id/stock/in", authenticate, authorizeRoles("admin"), async (req, res) => {
   try {
     const { id } = req.params;
     const { qty } = req.body;
@@ -415,7 +420,7 @@ router.patch("/:id/stock/in", requireRole("admin"), async (req, res) => {
 });
 
 // ─── PATCH: Stock Out (admin only) ───────────────────────
-router.patch("/:id/stock/out", requireRole("admin"), async (req, res) => {
+router.patch("/:id/stock/out", authenticate, authorizeRoles("admin"), async (req, res) => {
   try {
     const { id } = req.params;
     const { qty } = req.body;

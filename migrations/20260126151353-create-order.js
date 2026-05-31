@@ -11,7 +11,7 @@ module.exports = {
         type:          Sequelize.INTEGER,
       },
 
-      // ✅ allowNull: true — Walk-in Customer
+ 
       customerId: {
         type:       Sequelize.INTEGER,
         allowNull:  true,
@@ -41,7 +41,6 @@ module.exports = {
         defaultValue: 0,
       },
 
-      // ✅ status — pending/completed/cancelled
       status: {
         type:         Sequelize.ENUM("pending", "completed", "cancelled"),
         allowNull:    false,
@@ -60,7 +59,7 @@ module.exports = {
         defaultValue: "N/A",
       },
 
-      // ✅ Cancel fields
+      
       cancelledAt: {
         type:      Sequelize.DATE,
         allowNull: true,
@@ -84,7 +83,7 @@ module.exports = {
       },
     });
 
-    // ✅ Index
+  
     await queryInterface.addIndex("Orders", ["status"], {
       name: "idx_orders_status",
     });

@@ -9,7 +9,7 @@ module.exports = {
      * Example:
      * await queryInterface.createTable('users', { id: Sequelize.INTEGER });
      */
-    await queryInterface.addColumn("ProductImages", "fileName", {
+    await queryInterface.addColumn("ProductImages", "publicId", {
       type: Sequelize.STRING,
     });
   },
@@ -21,6 +21,6 @@ module.exports = {
      * Example:
      * await queryInterface.dropTable('users');
      */
-    await queryInterface.removeColumn("ProductImages", "fileName");
+    await queryInterface.removeColumn("ProductImages", "publicId");
   },
 };

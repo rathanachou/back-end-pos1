@@ -3,7 +3,7 @@ const router = express.Router();
 const { Order, OrderDetail, Product, Customer } = require("../../models");
 const { Op, fn, col, QueryTypes } = require("sequelize");
 
-// ─── TOP PRODUCTS ─────────────────────────────────
+// ─── TOP PRODUCTS ─────────────────────────────────────────
 router.get("/top-products", async (req, res) => {
   try {
     const limit = Number(req.query.limit) || 5;
@@ -20,7 +20,6 @@ router.get("/top-products", async (req, res) => {
       raw: true,
     });
 
-  
     const parsed = topProducts.map(p => ({
       ...p,
       totalQty: Number(p.totalQty) || 0,
@@ -33,10 +32,10 @@ router.get("/top-products", async (req, res) => {
   }
 });
 
-// ─── SUMMARY ─────────────────────────────────────
+// ─── SUMMARY ──────────────────────────────────────────────
 router.get("/summary", async (req, res) => {
   try {
-    const threshold = Number(req.query.threshold) || 10; 
+    const threshold = Number(req.query.threshold) || 10;
     const now = new Date();
 
     const todayStart = new Date(now); todayStart.setHours(0, 0, 0, 0);
@@ -76,9 +75,9 @@ router.get("/summary", async (req, res) => {
         Product.count(),
         Customer.count(),
         Product.findAll({
-          where: { qty: { [Op.lt]: threshold } }, 
+          where: { qty: { [Op.lt]: threshold } },
           attributes: ["id", "name", "qty", "price"],
-          order: [["qty", "ASC"]], 
+          order: [["qty", "ASC"]],
           limit: 10,
         }),
         OrderDetail.findAll({
@@ -124,7 +123,74 @@ router.get("/summary", async (req, res) => {
   }
 });
 
-// ─── MONTHLY SALES ─────────────────────────────────
+// ─── 📅 DAILY SALES ✅ បន្ថែមថ្មី ────────────────────────
+router.get("/sales/daily", async (req, res) => {
+  try {
+    const sequelize = Order.sequelize;
+    const date = req.query.date || new Date().toISOString().split("T")[0];
+
+    const data = await sequelize.query(
+      `SELECT 
+        TO_CHAR("createdAt", 'YYYY-MM-DD') AS date,
+        SUM(total::numeric) AS "totalSales",
+        SUM(discount::numeric) AS "totalDiscount",
+        COUNT(id) AS "totalOrders"
+       FROM "Orders"
+       WHERE DATE("createdAt") = :date
+       GROUP BY TO_CHAR("createdAt", 'YYYY-MM-DD')`,
+      {
+        replacements: { date },
+        type: QueryTypes.SELECT,
+      }
+    );
+
+    const row = data[0] || {
+      totalSales: 0,
+      totalDiscount: 0,
+      totalOrders: 0,
+    };
+
+    const totalSales = Number(row.totalSales) || 0;
+    const totalDiscount = Number(row.totalDiscount) || 0;
+
+    // Orders with details
+    const orders = await Order.findAll({
+      where: {
+        createdAt: {
+          [Op.between]: [
+            new Date(`${date}T00:00:00.000Z`),
+            new Date(`${date}T23:59:59.999Z`),
+          ],
+        },
+      },
+      include: [
+        {
+          model: OrderDetail,
+          as: "orderDetails",
+        },
+      ],
+      order: [["createdAt", "DESC"]],
+    });
+
+    res.json({
+      success: true,
+      date,
+      summary: {
+        totalOrders: Number(row.totalOrders) || orders.length,
+        totalSales: totalSales.toFixed(2),
+        totalDiscount: totalDiscount.toFixed(2),
+        netSales: (totalSales - totalDiscount).toFixed(2),
+      },
+      data: orders,
+    });
+
+  } catch (error) {
+    console.error("Daily sales error:", error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// ─── MONTHLY SALES ────────────────────────────────────────
 router.get("/sales/monthly", async (req, res) => {
   try {
     const sequelize = Order.sequelize;
@@ -153,7 +219,7 @@ router.get("/sales/monthly", async (req, res) => {
   }
 });
 
-// ─── SALES BY CATEGORY ──────────────────────────────
+// ─── SALES BY CATEGORY ────────────────────────────────────
 router.get("/sales/by-category", async (req, res) => {
   try {
     const sequelize = OrderDetail.sequelize;
@@ -171,8 +237,8 @@ router.get("/sales/by-category", async (req, res) => {
       { type: QueryTypes.SELECT }
     );
 
-  
     const parsed = data.map(row => ({
+      categoryName: row.category,
       category: row.category,
       totalSales: Number(row.totalSales) || 0,
       totalOrders: Number(row.totalOrders) || 0,

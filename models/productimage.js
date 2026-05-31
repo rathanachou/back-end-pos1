@@ -16,6 +16,10 @@ module.exports = (sequelize, DataTypes) => {
       productId: DataTypes.INTEGER,
       imageUrl: DataTypes.STRING,
       fileName: DataTypes.STRING,
+      publicId: {
+      type: DataTypes.STRING,
+       allowNull: true,
+}
     },
     {
       sequelize,
